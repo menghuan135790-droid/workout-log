@@ -46,7 +46,7 @@
     padding-bottom: calc(76px + env(safe-area-inset-bottom));
     -webkit-font-smoothing: antialiased;
   }
-  body.training { padding-bottom: calc(210px + env(safe-area-inset-bottom)); }
+  body.training { padding-bottom: calc(310px + env(safe-area-inset-bottom)); }
   header {
     position: sticky; top: 0; z-index: 10;
     padding: calc(12px + env(safe-area-inset-top)) 18px 12px;
@@ -85,8 +85,8 @@
   .setrow {
     display: grid; gap: 8px; align-items: center; margin-bottom: 8px;
   }
-  .setrow.kg { grid-template-columns: 30px 1fr 1fr 42px; }
-  .setrow.min { grid-template-columns: 30px 1fr 42px; }
+  .setrow.kg { grid-template-columns: 30px 1fr 1fr 44px; }
+  .setrow.min { grid-template-columns: 30px 1fr 44px; }
   .setno { font-size: 13px; color: var(--sub); text-align: center; }
   input[type="text"], input[type="number"] {
     width: 100%; font-size: 16px; padding: 10px 8px;
@@ -97,7 +97,7 @@
   }
   input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
   .chk {
-    width: 36px; height: 36px; border-radius: 50%;
+    width: 44px; height: 44px; border-radius: 50%;
     border: 2px solid var(--line); background: transparent;
     display: flex; align-items: center; justify-content: center;
     font-size: 16px; color: transparent; padding: 0; margin: 0 auto;
@@ -119,6 +119,23 @@
     background: linear-gradient(to top, var(--bg) 72%, transparent);
     max-width: 720px; margin: 0 auto; z-index: 15;
   }
+  .restpanel {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px; margin-bottom: 10px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  }
+  .restinfo { flex: 1; min-width: 0; }
+  .restlabel { font-size: 12px; color: var(--sub); margin-bottom: 3px; }
+  .resttime {
+    font-size: 28px; font-weight: 600; line-height: 1.2;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .restactions { display: flex; gap: 8px; }
+  .restactions .btn {
+    width: auto; min-height: 44px; padding: 10px 12px;
+    font-size: 14px; white-space: nowrap;
+  }
+  .restactions [hidden] { display: none; }
   .btn {
     width: 100%; border: none; border-radius: 14px; padding: 15px;
     font-size: 17px; font-weight: 600; background: var(--accent); color: #fff;
@@ -229,6 +246,7 @@
   'use strict';
 
   var KEY = 'dsh-workout-v2';
+  var DRAFT_KEY = KEY + '-draft';
 
   function uid(p) { return (p || 'x') + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3); }
 
@@ -259,6 +277,8 @@
   var state = null;
   var view = 'train';
   var current = null;
+  var rest = null;
+  var restTicker = null;
   var detailId = null;
   var sheetMode = null;      // 'picker' | 'editor'
   var editId = null;         // 正在编辑的动作 id
@@ -367,12 +387,80 @@
     } catch (e) { state = defaultState(); }
   }
   function persist() {
-    try { localStorage.setItem(KEY, JSON.stringify(state)); }
-    catch (e) { toast('存不下了'); }
+    try { localStorage.setItem(KEY, JSON.stringify(state)); return true; }
+    catch (e) { toast('保存失败，请保留当前页面重试'); return false; }
   }
   function findEx(id) {
     for (var i = 0; i < state.exercises.length; i++) if (state.exercises[i].id === id) return state.exercises[i];
     return null;
+  }
+
+  // 草稿与计时一起保存；刷新、锁屏后仍用真实时间计算。
+  function persistDraft() {
+    try {
+      if (current) localStorage.setItem(DRAFT_KEY, JSON.stringify({ current: current, rest: rest }));
+      else localStorage.removeItem(DRAFT_KEY);
+    } catch (e) { toast('草稿保存失败，请先保存训练'); }
+  }
+  function restoreDraft() {
+    try {
+      var draft = JSON.parse(localStorage.getItem(DRAFT_KEY));
+      if (!draft || !draft.current || !draft.current.id || !Array.isArray(draft.current.items)) return;
+      if (!draft.current.items.every(function (it) { return it && Array.isArray(it.sets); })) return;
+      if (state.sessions.some(function (s) { return s.id === draft.current.id; })) {
+        localStorage.removeItem(DRAFT_KEY);
+        return;
+      }
+      current = draft.current;
+      var r = draft.rest;
+      if (r && typeof r.startedAt === 'number' && isFinite(r.startedAt) &&
+          (r.stoppedAt === null || (typeof r.stoppedAt === 'number' && isFinite(r.stoppedAt)))) rest = r;
+    } catch (e) { /* 损坏的草稿不影响已有训练记录。 */ }
+  }
+
+  // ---------- 组间休息：正向计时 ----------
+  function formatElapsed(seconds) {
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    var hours = Math.floor(seconds / 3600);
+    var minutes = Math.floor(seconds / 60) % 60;
+    return (hours ? hours + ':' : '') + p(minutes) + ':' + p(seconds % 60);
+  }
+  function restSeconds() {
+    if (!rest) return 0;
+    var end = rest.stoppedAt === null ? Date.now() : rest.stoppedAt;
+    return Math.max(0, Math.floor((end - rest.startedAt) / 1000));
+  }
+  function restSet() {
+    if (!current || !rest || rest.itemIndex === null) return null;
+    var it = current.items[rest.itemIndex];
+    return it && it.sets[rest.setIndex];
+  }
+  function startRest(itemIndex, setIndex) {
+    rest = { startedAt: Date.now(), stoppedAt: null, itemIndex: itemIndex, setIndex: setIndex };
+    var st = restSet();
+    if (st) delete st.restSeconds;
+    persistDraft();
+    updateRestTimer();
+  }
+  function stopRest() {
+    if (!rest || rest.stoppedAt !== null) return;
+    rest.stoppedAt = Date.now();
+    var st = restSet();
+    if (st) st.restSeconds = restSeconds();
+    persistDraft();
+    updateRestTimer();
+  }
+  function updateRestTimer() {
+    var running = view === 'train' && current && rest && rest.stoppedAt === null && !document.hidden;
+    if (running && !restTicker) restTicker = setInterval(updateRestTimer, 1000);
+    else if (!running && restTicker) { clearInterval(restTicker); restTicker = null; }
+    var time = $('#resttime');
+    if (!time) return;
+    var active = rest && rest.stoppedAt === null;
+    $('#restlabel').textContent = !rest ? '完成一组后自动计时' : active ? '已休息' : '本次休息';
+    time.textContent = formatElapsed(restSeconds());
+    $('#restreset').hidden = !active;
+    $('#resttoggle').textContent = !rest ? '开始计时' : active ? '开始下一组' : '重新计时';
   }
 
   // ---------- 训练量 ----------
@@ -485,6 +573,7 @@
       });
     }
     current = { id: 'S' + Date.now(), date: todayStr(), type: type, items: items };
+    rest = null;
     view = 'train';
     render();
     window.scrollTo(0, 0);
@@ -507,10 +596,12 @@
       }).filter(function (it) { if (it.sets.length) kept++; return it.sets.length > 0; })
     };
     if (!kept) { toast('一个动作都没填'); return; }
-    state.sessions.push(clean);
+    var previous = state.sessions;
+    state.sessions = previous.concat([clean]);
     state.sessions.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
-    persist();
+    if (!persist()) { state.sessions = previous; return; }
     current = null;
+    rest = null;
     view = 'history';
     render();
     toast('存好了');
@@ -616,6 +707,7 @@
            esc(it.name) + (it.side ? ' <span class="muted">（每边）</span>' : '') + '</div>';
       it.sets.forEach(function (st, i) {
         var v = it.unit === 'min' ? (esc(st.w) + ' 分钟') : (esc(st.w) + ' kg × ' + esc(st.r) + ' 次');
+        if (typeof st.restSeconds === 'number') v += ' · 休息 ' + formatElapsed(st.restSeconds);
         h += '<div class="drow"><span>第 ' + (i + 1) + ' 组</span><span>' + v + '</span></div>';
       });
       h += '</div>';
@@ -779,6 +871,7 @@
     }
     syncTabs();
     ensureSaveBar();
+    persistDraft();
   }
 
   function syncTabs() {
@@ -798,7 +891,12 @@
       if (!bar) {
         bar = document.createElement('div');
         bar.className = 'savebar';
-        bar.innerHTML = '<div class="vol" id="vollive">已完成 0</div>' +
+        bar.innerHTML = '<div class="restpanel">' +
+                        '<div class="restinfo"><div class="restlabel" id="restlabel"></div>' +
+                        '<div class="resttime" id="resttime" role="timer" aria-live="off">00:00</div></div>' +
+                        '<div class="restactions"><button class="btn ghost" id="restreset" data-rest-reset="1">重置</button>' +
+                        '<button class="btn ghost" id="resttoggle" data-rest-toggle="1">开始计时</button></div></div>' +
+                        '<div class="vol" id="vollive">已完成 0</div>' +
                         '<button class="btn" data-save="1">保存这次训练</button>';
         document.body.appendChild(bar);
         bar.addEventListener('click', function (ev) {
@@ -811,6 +909,7 @@
       document.body.classList.remove('training');
       if (bar) bar.remove();
     }
+    updateRestTimer();
   }
 
   // ---------- 交互 ----------
@@ -828,13 +927,28 @@
       return;
     }
     if (el && el.hasAttribute('data-cancel')) {
-      if (confirm('放弃这次记录？')) { current = null; render(); }
+      if (confirm('放弃这次记录？')) { current = null; rest = null; render(); }
+      return;
+    }
+    if (el && el.hasAttribute('data-rest-reset')) {
+      if (current && rest) startRest(rest.itemIndex, rest.setIndex);
+      return;
+    }
+    if (el && el.hasAttribute('data-rest-toggle')) {
+      if (!current) return;
+      if (!rest) startRest(null, null);
+      else if (rest.stoppedAt === null) stopRest();
+      else startRest(rest.itemIndex, rest.setIndex);
       return;
     }
     if (el && el.hasAttribute('data-additem')) { openPicker(); return; }
     if (el && el.hasAttribute('data-delitem')) {
       var di = +el.getAttribute('data-delitem');
       if (confirm('删掉「' + current.items[di].name + '」？')) {
+        if (rest && rest.itemIndex !== null) {
+          if (rest.itemIndex === di) rest = null;
+          else if (rest.itemIndex > di) rest.itemIndex--;
+        }
         current.items.splice(di, 1);
         render();
       }
@@ -854,8 +968,12 @@
       st.done = !st.done;
       var last = lastOf(it.name);
       if (st.done) {
-        if (!num(st.w) && last) st.w = String(last.w);
+        if (String(st.w).trim() === '' && last) st.w = String(last.w);
         if (it.unit !== 'min' && !num(st.r) && last) st.r = String(last.r);
+        if (it.unit !== 'min') startRest(exi, si);
+      } else {
+        delete st.restSeconds;
+        if (rest && rest.itemIndex === exi && rest.setIndex === si) rest = null;
       }
       render();
       return;
@@ -970,6 +1088,7 @@
       var k = t.getAttribute('data-k');
       if (current && current.items[exi] && current.items[exi].sets[si]) {
         current.items[exi].sets[si][k] = t.value;
+        persistDraft();
       }
       var live = document.getElementById('vollive');
       if (live && current) live.textContent = liveVolumeText(current);
@@ -1003,7 +1122,14 @@
     if (e.target.id === 'sheetwrap') closeSheet();
   });
 
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) persistDraft();
+    updateRestTimer();
+  });
+  window.addEventListener('pagehide', persistDraft);
+
   load();
+  restoreDraft();
   render();
 })();
 </script>
@@ -1016,3 +1142,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 </script>
 </body>
 </html>
+
